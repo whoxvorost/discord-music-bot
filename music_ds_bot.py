@@ -2,6 +2,7 @@ import os
 import json
 import time
 import asyncio
+import threading
 import discord
 from discord import app_commands
 from dotenv import load_dotenv
@@ -21,6 +22,9 @@ tree = app_commands.CommandTree(bot)
 
 # cookies.txt (необов'язково) — якщо YouTube блокує сервер "Sign in to confirm you're not a bot"
 COOKIES = {"cookiefile": "cookies.txt"} if os.path.exists("cookies.txt") else {}
+# yt-dlp при закритті перезаписує cookies.txt цілком; паралельні запити затирали б
+# свіжі cookies від Google старими, і YouTube скидав сесію — тому лише по одному
+YDL_LOCK = threading.Lock()
 
 queues = {}  # guild_id -> [(url, title), ...]
 music_owners = {}
@@ -128,7 +132,7 @@ def get_tracks(url):
     tracks = []
     log = ErrorLog()
 
-    with yt_dlp.YoutubeDL({**YDL_OPTIONS, "logger": log}) as ydl:
+    with YDL_LOCK, yt_dlp.YoutubeDL({**YDL_OPTIONS, "logger": log}) as ydl:
         info = ydl.extract_info(url, download=False)
 
         if not info:
@@ -152,7 +156,7 @@ def get_tracks(url):
 
 
 def get_audio_url(url):
-    with yt_dlp.YoutubeDL(
+    with YDL_LOCK, yt_dlp.YoutubeDL(
         {
             "format": "bestaudio/best",
             "quiet": True,
@@ -244,8 +248,14 @@ async def play_next(interaction):
             except asyncio.CancelledError:
                 return  # чергу очистили (/stop), поки трек готувався
             except Exception as e:
-                # одне недоступне відео не повинно зупиняти всю чергу
                 print(f"⚠️ Не вдалося отримати трек {url}: {e}")
+                if "Sign in to confirm" in str(e):
+                    # cookies протухли — впаде вся черга, тож кажемо одразу, а не мовчки перебираємо
+                    clear_queue(guild_id)
+                    music_owners.pop(guild_id, None)
+                    await send_to_channel(interaction, "✕ YouTube не пускає бота — напиши адміну.")
+                    return
+                # одне недоступне відео не повинно зупиняти всю чергу
                 continue
 
             # поки трек вантажився, бота могли зупинити (/stop, автовихід)
