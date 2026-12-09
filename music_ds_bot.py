@@ -215,6 +215,39 @@ async def stop(interaction: discord.Interaction):
         )
 
 
+ALONE_TIMEOUT = 600  # секунд, поки бот сам у каналі, до виходу
+leave_timers = {}
+
+
+def is_alone(voice):
+    return not any(not m.bot for m in voice.channel.members)
+
+
+async def leave_if_alone(guild):
+    await asyncio.sleep(ALONE_TIMEOUT)
+    leave_timers.pop(guild.id, None)
+    voice = guild.voice_client
+
+    if voice and is_alone(voice):
+        queues[guild.id] = []
+        music_owners.pop(guild.id, None)
+        await voice.disconnect()
+
+
+@bot.event
+async def on_voice_state_update(member, before, after):
+    guild = member.guild
+    voice = guild.voice_client
+    timer = leave_timers.get(guild.id)
+
+    if voice and is_alone(voice):
+        if not timer:
+            leave_timers[guild.id] = asyncio.create_task(leave_if_alone(guild))
+    elif timer:
+        timer.cancel()
+        leave_timers.pop(guild.id, None)
+
+
 @bot.event
 async def on_ready():
     await tree.sync()
