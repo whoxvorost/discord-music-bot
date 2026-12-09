@@ -137,7 +137,9 @@ def get_tracks(url):
         if "entries" in info:
             for entry in info["entries"]:
                 if entry and entry.get("url"):
-                    tracks.append((entry["url"], entry.get("title") or entry["url"]))
+                    # SoundCloud у плейлисті не дає назв — беремо з посилання: .../my-song -> "my song"
+                    slug = entry["url"].rstrip("/").rsplit("/", 1)[-1].replace("-", " ")
+                    tracks.append((entry["url"], entry.get("title") or slug))
         else:
             tracks.append((info.get("webpage_url") or url, info.get("title") or url))
 
