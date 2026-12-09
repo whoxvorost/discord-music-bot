@@ -562,6 +562,15 @@ async def stats_command(interaction: discord.Interaction, user: discord.Member =
     )
 
 
+@tree.command(name="help", description="? Список команд")
+async def help_command(interaction: discord.Interaction):
+    # список береться з самих команд, тож нові команди з'являються тут автоматично
+    lines = ["*для даунів які не вміють читати опис бота*", ""]
+    lines += [f"`/{c.name}` — {c.description}" for c in tree.get_commands() if c.name != "help"]
+    lines += ["", "керує той хто запустив, вийшов з каналу — керує будь-хто"]
+    await interaction.response.send_message("\n".join(lines))
+
+
 ALONE_TIMEOUT = 600  # секунд, поки бот сам у каналі, до виходу
 leave_timers = {}
 
