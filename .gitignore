@@ -3,3 +3,5 @@
 __pycache__/
 *.pyc
 cookies.txt
+stats.json
+stats.json.tmp
