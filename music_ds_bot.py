@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import asyncio
 import discord
 from discord import app_commands
@@ -11,7 +12,11 @@ load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
 
 intents = discord.Intents.default()
-bot = discord.Client(intents=intents)
+# назви з YouTube потрапляють у чат — @everyone/@here і ролі з них не пінгуємо
+bot = discord.Client(
+    intents=intents,
+    allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
+)
 tree = app_commands.CommandTree(bot)
 
 # cookies.txt (необов'язково) — якщо YouTube блокує сервер "Sign in to confirm you're not a bot"
@@ -22,6 +27,7 @@ music_owners = {}
 now_playing = {}  # guild_id -> назва треку, що грає
 
 STATS_FILE = "stats.json"
+PLAYLISTS_FILE = "playlists.json"
 
 
 def is_milestone(n):
@@ -33,15 +39,23 @@ def is_milestone(n):
     return n in (100, 250, 500)
 
 
-def load_stats():
+def load_json(path):
     try:
-        with open(STATS_FILE, encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
     except FileNotFoundError:
         return {}
 
 
-stats = load_stats()
+def save_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, path)  # атомарно: збій посеред запису не зіпсує файл
+
+
+stats = load_json(STATS_FILE)
+playlist_history = load_json(PLAYLISTS_FILE)  # guild_id -> {url: {title, count, last}}
 
 
 def get_user_stats(guild_id, user_id):
@@ -53,11 +67,26 @@ def add_stat(guild_id, user_id, kind):
     """Збільшує лічильник ("tracks", "playlists" або "listened") і повертає нове значення."""
     user = stats.setdefault(str(guild_id), {}).setdefault(str(user_id), {})
     user[kind] = user.get(kind, 0) + 1
-    tmp = STATS_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(stats, f)
-    os.replace(tmp, STATS_FILE)  # атомарно: збій посеред запису не зіпсує файл
+    save_json(STATS_FILE, stats)
     return user[kind]
+
+
+PLAYLISTS_LIMIT = 100  # на сервер; ~20-30 KB
+
+
+def remember_playlist(guild_id, url, title):
+    history = playlist_history.setdefault(str(guild_id), {})
+    entry = history.setdefault(url, {"count": 0})
+    entry["title"] = title
+    entry["count"] += 1
+    entry["last"] = time.time()
+
+    if len(history) > PLAYLISTS_LIMIT:
+        # викидаємо найрідший, серед рівних — найдавніший; щойно запущений не чіпаємо
+        old = min((u for u in history if u != url), key=lambda u: (history[u]["count"], history[u]["last"]))
+        del history[old]
+
+    save_json(PLAYLISTS_FILE, playlist_history)
 
 YDL_OPTIONS = {
     "format": "bestaudio/best",
@@ -103,7 +132,7 @@ def get_tracks(url):
         info = ydl.extract_info(url, download=False)
 
         if not info:
-            return tracks, log.errors, False
+            return tracks, log.errors, None
 
         if "entries" in info:
             for entry in info["entries"]:
@@ -113,9 +142,11 @@ def get_tracks(url):
             tracks.append((info.get("webpage_url") or url, info.get("title") or url))
 
         # результат пошуку за назвою — це один трек, а не плейлист
-        is_playlist = "entries" in info and info.get("extractor_key") != "YoutubeSearch"
+        playlist = None
+        if "entries" in info and info.get("extractor_key") != "YoutubeSearch":
+            playlist = (info.get("webpage_url") or url, info.get("title") or url)
 
-    return tracks, log.errors, is_playlist
+    return tracks, log.errors, playlist
 
 
 def get_audio_url(url):
@@ -175,6 +206,11 @@ async def play_next(interaction):
                 print(f"⚠️ Не вдалося отримати трек {url}: {e}")
                 continue
 
+            # поки трек вантажився, бота могли зупинити (/stop, автовихід)
+            voice = interaction.guild.voice_client
+            if not voice or not voice.is_connected():
+                return
+
             source = discord.FFmpegPCMAudio(audio_url, **FFMPEG_OPTIONS)
 
             def after_play(error):
@@ -193,6 +229,14 @@ async def play_next(interaction):
             return
 
         music_owners.pop(guild_id, None)
+
+
+def release_if_idle(guild):
+    """Знімає власника, якщо нічого не грає і черга порожня — щоб інші могли увімкнути музику."""
+    voice = guild.voice_client
+    busy = voice and (voice.is_playing() or voice.is_paused())
+    if not queues.get(guild.id) and not busy:
+        music_owners.pop(guild.id, None)
 
 
 async def send_to_channel(interaction, text):
@@ -241,14 +285,22 @@ async def play(interaction: discord.Interaction, url: str):
 
     channel = interaction.user.voice.channel
 
-    if not interaction.guild.voice_client:
-        await channel.connect(timeout=60, reconnect=True, self_deaf=True)
-    elif interaction.guild.voice_client.channel != channel:
-        await interaction.guild.voice_client.move_to(channel)
+    try:
+        if not interaction.guild.voice_client:
+            await channel.connect(timeout=60, reconnect=True, self_deaf=True)
+        elif interaction.guild.voice_client.channel != channel:
+            await interaction.guild.voice_client.move_to(channel)
+    except (discord.ClientException, discord.HTTPException, asyncio.TimeoutError) as e:
+        print(f"⚠️ Не вдалося підключитися до голосового: {e}")
+        release_if_idle(interaction.guild)
+        await interaction.followup.send("✕ Не вдалося підключитися до голосового каналу.")
+        return
 
-    tracks, errors, is_playlist = await asyncio.to_thread(get_tracks, url)
+    tracks, errors, playlist = await asyncio.to_thread(get_tracks, url)
+    is_playlist = playlist is not None
 
     if not tracks:
+        release_if_idle(interaction.guild)
         if any("Sign in to confirm" in e for e in errors):
             await interaction.followup.send(
                 "✕ YouTube не пускає бота — напиши адміну."
@@ -261,6 +313,9 @@ async def play(interaction: discord.Interaction, url: str):
     queues[guild_id].extend(tracks)
 
     await interaction.followup.send(f"♫ Додано в чергу: **{len(tracks)}** трек(ів).")
+
+    if is_playlist:
+        remember_playlist(guild_id, *playlist)
 
     kind = "playlists" if is_playlist else "tracks"
     count = add_stat(guild_id, interaction.user.id, kind)
@@ -376,6 +431,61 @@ async def queue(interaction: discord.Interaction):
         lines.append(f"…і ще **{len(upcoming) - QUEUE_SHOWN}** трек(ів)")
 
     await interaction.response.send_message("\n".join(lines) or "○ Черга порожня.")
+
+
+RECENT_SHOWN = 5
+TOP_SHOWN = 10
+
+
+def playlist_line(n, url, entry):
+    # дужки в назві зламали б посилання; <url> вимикає превʼю
+    title = short(entry["title"], 50).replace("[", "(").replace("]", ")")
+    return f"{n}. [{title}](<{url}>) — ×{entry['count']}"
+
+
+class PlaylistPicker(discord.ui.View):
+    """Меню під /playlists: вибрав — плейлист вмикається, як через /play."""
+
+    def __init__(self, items):
+        super().__init__(timeout=3600)
+        self.urls = [url for url, _ in items]
+        self.select = discord.ui.Select(
+            placeholder="▸ Обери плейлист, щоб увімкнути",
+            options=[
+                discord.SelectOption(
+                    label=entry["title"][:100] or "—", value=str(n), description=f"×{entry['count']}"
+                )
+                for n, (_, entry) in enumerate(items)
+            ],
+        )
+        self.select.callback = self.on_select
+        self.add_item(self.select)
+
+    async def on_select(self, interaction: discord.Interaction):
+        await play.callback(interaction, self.urls[int(self.select.values[0])])
+
+
+@tree.command(name="playlists", description="≡ Останні та найпопулярніші плейлисти")
+async def playlists(interaction: discord.Interaction):
+    history = playlist_history.get(str(interaction.guild.id), {})
+
+    if not history:
+        await interaction.response.send_message("○ Ще не запускали жодного плейлиста.")
+        return
+
+    recent = sorted(history.items(), key=lambda kv: kv[1]["last"], reverse=True)
+    top = sorted(history.items(), key=lambda kv: (kv[1]["count"], kv[1]["last"]), reverse=True)
+
+    recent, top = recent[:RECENT_SHOWN], top[:TOP_SHOWN]
+
+    lines = ["♫ **Останні:**"]
+    lines += [playlist_line(n, u, e) for n, (u, e) in enumerate(recent, 1)]
+    lines += ["", "★ **Найчастіші:**"]
+    lines += [playlist_line(n, u, e) for n, (u, e) in enumerate(top, 1)]
+
+    # у меню — топ і ті останні, яких нема в топі (без дублів)
+    picker = top + [item for item in recent if item not in top]
+    await interaction.response.send_message("\n".join(lines), view=PlaylistPicker(picker))
 
 
 @tree.command(name="transfer", description="⇄ Передати керування музикою")

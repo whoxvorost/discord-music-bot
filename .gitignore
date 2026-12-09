@@ -5,3 +5,5 @@ __pycache__/
 cookies.txt
 stats.json
 stats.json.tmp
+playlists.json
+playlists.json.tmp
