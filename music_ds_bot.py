@@ -165,6 +165,42 @@ def get_audio_url(url):
 
 play_locks = {}
 
+PREFETCH = 2  # скільки наступних треків готуємо заздалегідь, поки грає поточний
+PREFETCH_MAX_AGE = 3600  # посилання YouTube живуть ~6 год; старіші за годину беремо заново
+prefetched = {}  # guild_id -> {url: (task, коли почали)}
+prefetch_slot = asyncio.Semaphore(1)  # готуємо по одному, щоб не гальмувати музику на слабкому сервері
+
+
+async def resolve_in_background(url):
+    async with prefetch_slot:
+        return await asyncio.to_thread(get_audio_url, url)
+
+
+def prefetch_next(guild_id):
+    cache = prefetched.setdefault(guild_id, {})
+    for url, _ in queues.get(guild_id, [])[:PREFETCH]:
+        if url not in cache:
+            task = asyncio.create_task(resolve_in_background(url))
+            # забираємо помилку, щоб asyncio не сварився; сама помилка всплине в take_audio
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            cache[url] = (task, time.time())
+
+
+async def take_audio(guild_id, url):
+    """Аудіо-посилання для треку: готове з фону, якщо є, інакше отримуємо зараз."""
+    task, started = prefetched.get(guild_id, {}).pop(url, (None, 0))
+    if task and time.time() - started < PREFETCH_MAX_AGE:
+        return await task
+    if task:
+        task.cancel()
+    return await asyncio.to_thread(get_audio_url, url)
+
+
+def clear_queue(guild_id):
+    queues.pop(guild_id, None)
+    for task, _ in prefetched.pop(guild_id, {}).values():
+        task.cancel()
+
 
 def claim_control(interaction):
     """Чи може юзер керувати музикою. Якщо власник пішов з каналу бота — керування переходить до юзера."""
@@ -193,16 +229,19 @@ async def play_next(interaction):
             voice = interaction.guild.voice_client
 
             if not voice:
-                queues.pop(guild_id, None)
+                clear_queue(guild_id)
                 music_owners.pop(guild_id, None)
                 return
 
             if voice.is_playing() or voice.is_paused():
+                prefetch_next(guild_id)  # напр. /play додав треки, поки щось грає
                 return
 
             url, _ = queues[guild_id].pop(0)
             try:
-                audio_url, title = await asyncio.to_thread(get_audio_url, url)
+                audio_url, title = await take_audio(guild_id, url)
+            except asyncio.CancelledError:
+                return  # чергу очистили (/stop), поки трек готувався
             except Exception as e:
                 # одне недоступне відео не повинно зупиняти всю чергу
                 print(f"⚠️ Не вдалося отримати трек {url}: {e}")
@@ -227,6 +266,7 @@ async def play_next(interaction):
             await send_to_channel(
                 interaction, f"♪ Зараз грає: **{discord.utils.escape_markdown(title)}**"
             )
+            prefetch_next(guild_id)
             await count_listeners(interaction, voice)
             return
 
@@ -357,7 +397,7 @@ async def stop(interaction: discord.Interaction):
         )
         return
 
-    queues[guild_id] = []
+    clear_queue(guild_id)
     music_owners.pop(guild_id, None)
 
     voice = interaction.guild.voice_client
@@ -536,7 +576,7 @@ async def leave_if_alone(guild):
     voice = guild.voice_client
 
     if voice and is_alone(voice):
-        queues[guild.id] = []
+        clear_queue(guild.id)
         music_owners.pop(guild.id, None)
         await voice.disconnect()
 
