@@ -13,6 +13,9 @@ intents = discord.Intents.default()
 bot = discord.Client(intents=intents)
 tree = app_commands.CommandTree(bot)
 
+# cookies.txt (необов'язково) — якщо YouTube блокує сервер "Sign in to confirm you're not a bot"
+COOKIES = {"cookiefile": "cookies.txt"} if os.path.exists("cookies.txt") else {}
+
 queues = {}
 music_owners = {}
 
@@ -22,6 +25,7 @@ YDL_OPTIONS = {
     "extract_flat": False,
     "noplaylist": False,
     "ignoreerrors": True,
+    **COOKIES,
 }
 
 FFMPEG_OPTIONS = {
@@ -35,6 +39,9 @@ def get_tracks(url):
 
     with yt_dlp.YoutubeDL(YDL_OPTIONS) as ydl:
         info = ydl.extract_info(url, download=False)
+
+        if not info:
+            return tracks
 
         if "entries" in info:
             for entry in info["entries"]:
@@ -51,6 +58,7 @@ def get_audio_url(url):
         {
             "format": "bestaudio/best",
             "quiet": True,
+            **COOKIES,
         }
     ) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -65,8 +73,19 @@ async def play_next(interaction):
         music_owners.pop(guild_id, None)
         return
 
+    if not voice:
+        queues.pop(guild_id, None)
+        music_owners.pop(guild_id, None)
+        return
+
     url = queues[guild_id].pop(0)
-    audio_url, title = await asyncio.to_thread(get_audio_url, url)
+    try:
+        audio_url, title = await asyncio.to_thread(get_audio_url, url)
+    except Exception as e:
+        # одне недоступне відео не повинно зупиняти всю чергу
+        print(f"⚠️ Не вдалося отримати трек {url}: {e}")
+        await play_next(interaction)
+        return
 
     source = discord.FFmpegPCMAudio(audio_url, **FFMPEG_OPTIONS)
 

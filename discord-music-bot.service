@@ -1,0 +1,15 @@
+[Unit]
+Description=Discord music bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/discord-music-bot
+ExecStart=/home/ubuntu/discord-music-bot/.venv/bin/python music_ds_bot.py
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
