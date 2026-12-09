@@ -179,7 +179,8 @@ async def resolve_in_background(url):
 def prefetch_next(guild_id):
     cache = prefetched.setdefault(guild_id, {})
     for url, _ in queues.get(guild_id, [])[:PREFETCH]:
-        if url not in cache:
+        # лише YouTube: його посилання живуть ~6 год, а SoundCloud — ~3 хв і протухли б до старту
+        if url not in cache and ("youtube.com" in url or "youtu.be" in url):
             task = asyncio.create_task(resolve_in_background(url))
             # забираємо помилку, щоб asyncio не сварився; сама помилка всплине в take_audio
             task.add_done_callback(lambda t: t.cancelled() or t.exception())
