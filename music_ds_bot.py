@@ -17,8 +17,9 @@ tree = app_commands.CommandTree(bot)
 # cookies.txt (необов'язково) — якщо YouTube блокує сервер "Sign in to confirm you're not a bot"
 COOKIES = {"cookiefile": "cookies.txt"} if os.path.exists("cookies.txt") else {}
 
-queues = {}
+queues = {}  # guild_id -> [(url, title), ...]
 music_owners = {}
+now_playing = {}  # guild_id -> назва треку, що грає
 
 STATS_FILE = "stats.json"
 
@@ -107,9 +108,9 @@ def get_tracks(url):
         if "entries" in info:
             for entry in info["entries"]:
                 if entry and entry.get("url"):
-                    tracks.append(entry["url"])
+                    tracks.append((entry["url"], entry.get("title") or entry["url"]))
         else:
-            tracks.append(info.get("webpage_url") or url)
+            tracks.append((info.get("webpage_url") or url, info.get("title") or url))
 
         # результат пошуку за назвою — це один трек, а не плейлист
         is_playlist = "entries" in info and info.get("extractor_key") != "YoutubeSearch"
@@ -166,7 +167,7 @@ async def play_next(interaction):
             if voice.is_playing() or voice.is_paused():
                 return
 
-            url = queues[guild_id].pop(0)
+            url, _ = queues[guild_id].pop(0)
             try:
                 audio_url, title = await asyncio.to_thread(get_audio_url, url)
             except Exception as e:
@@ -184,6 +185,7 @@ async def play_next(interaction):
                     print(f"⚠️ Помилка після завершення треку: {e}")
 
             voice.play(source, after=after_play)
+            now_playing[guild_id] = title
             await send_to_channel(
                 interaction, f"♪ Зараз грає: **{discord.utils.escape_markdown(title)}**"
             )
@@ -281,7 +283,7 @@ async def skip(interaction: discord.Interaction):
 
     voice = interaction.guild.voice_client
 
-    if voice and voice.is_playing():
+    if voice and (voice.is_playing() or voice.is_paused()):
         voice.stop()
         await interaction.response.send_message("» Трек пропущено.")
     else:
@@ -312,6 +314,68 @@ async def stop(interaction: discord.Interaction):
         await interaction.response.send_message(
             "✕ Я не знаходжусь у голосовому каналі."
         )
+
+
+@tree.command(name="pause", description="‖ Поставити на паузу")
+async def pause(interaction: discord.Interaction):
+    if not claim_control(interaction):
+        await interaction.response.send_message(
+            "✕ Ти не керуєш поточною музикою.", ephemeral=True
+        )
+        return
+
+    voice = interaction.guild.voice_client
+
+    if voice and voice.is_playing():
+        voice.pause()
+        await interaction.response.send_message("‖ Пауза.")
+    else:
+        await interaction.response.send_message("○ Зараз нічого не відтворюється.")
+
+
+@tree.command(name="resume", description="▸ Продовжити відтворення")
+async def resume(interaction: discord.Interaction):
+    if not claim_control(interaction):
+        await interaction.response.send_message(
+            "✕ Ти не керуєш поточною музикою.", ephemeral=True
+        )
+        return
+
+    voice = interaction.guild.voice_client
+
+    if voice and voice.is_paused():
+        voice.resume()
+        await interaction.response.send_message("▸ Продовжуємо.")
+    else:
+        await interaction.response.send_message("○ Зараз нічого не на паузі.")
+
+
+QUEUE_SHOWN = 10
+
+
+def short(title, limit=80):
+    title = discord.utils.escape_markdown(title)
+    return title if len(title) <= limit else title[: limit - 1] + "…"
+
+
+@tree.command(name="queue", description="≡ Що грає і що далі в черзі")
+async def queue(interaction: discord.Interaction):
+    guild_id = interaction.guild.id
+    voice = interaction.guild.voice_client
+    upcoming = queues.get(guild_id, [])
+    lines = []
+
+    if voice and (voice.is_playing() or voice.is_paused()):
+        paused = " (пауза)" if voice.is_paused() else ""
+        lines.append(f"♪ Зараз грає{paused}: **{short(now_playing.get(guild_id, '—'))}**")
+
+    for n, (_, title) in enumerate(upcoming[:QUEUE_SHOWN], 1):
+        lines.append(f"{n}. {short(title)}")
+
+    if len(upcoming) > QUEUE_SHOWN:
+        lines.append(f"…і ще **{len(upcoming) - QUEUE_SHOWN}** трек(ів)")
+
+    await interaction.response.send_message("\n".join(lines) or "○ Черга порожня.")
 
 
 @tree.command(name="transfer", description="⇄ Передати керування музикою")
