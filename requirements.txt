@@ -1,3 +1,5 @@
 discord.py[voice]>=2.7
+# davey 0.2.0 з discord.py 2.7.1: бот підключається, але в каналі тиша
+davey<0.2
 yt-dlp[default]
 python-dotenv

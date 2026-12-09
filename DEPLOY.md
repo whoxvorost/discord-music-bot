@@ -12,6 +12,7 @@ Compute → Instances → Create instance:
 ```bash
 ssh ubuntu@<IP_сервера>
 
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab   # для E2.1.Micro (1 GB RAM)
 sudo apt update && sudo apt install -y python3-venv ffmpeg git unzip
 curl -fsSL https://deno.land/install.sh | sh -s -- -y
 sudo ln -sf ~/.deno/bin/deno /usr/local/bin/deno   # yt-dlp потрібен deno для YouTube
