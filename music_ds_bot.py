@@ -34,14 +34,35 @@ FFMPEG_OPTIONS = {
 }
 
 
+class ErrorLog:
+    """Збирає помилки yt-dlp, щоб /play міг пояснити, чому треків немає."""
+
+    def __init__(self):
+        self.errors = []
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        print(msg)
+
+    def error(self, msg):
+        print(msg)
+        self.errors.append(msg)
+
+
 def get_tracks(url):
     tracks = []
+    log = ErrorLog()
 
-    with yt_dlp.YoutubeDL(YDL_OPTIONS) as ydl:
+    with yt_dlp.YoutubeDL({**YDL_OPTIONS, "logger": log}) as ydl:
         info = ydl.extract_info(url, download=False)
 
         if not info:
-            return tracks
+            return tracks, log.errors
 
         if "entries" in info:
             for entry in info["entries"]:
@@ -50,7 +71,7 @@ def get_tracks(url):
         else:
             tracks.append(url)
 
-    return tracks
+    return tracks, log.errors
 
 
 def get_audio_url(url):
@@ -128,10 +149,15 @@ async def play(interaction: discord.Interaction, url: str):
     elif interaction.guild.voice_client.channel != channel:
         await interaction.guild.voice_client.move_to(channel)
 
-    tracks = await asyncio.to_thread(get_tracks, url)
+    tracks, errors = await asyncio.to_thread(get_tracks, url)
 
     if not tracks:
-        await interaction.followup.send("❌ Не вдалося знайти доступні треки.")
+        if any("Sign in to confirm" in e for e in errors):
+            await interaction.followup.send(
+                "🍪 YouTube не пускає сервер — треба оновити cookies.txt (див. DEPLOY.md)."
+            )
+        else:
+            await interaction.followup.send("❌ Не вдалося знайти доступні треки.")
         return
 
     queues.setdefault(guild_id, [])

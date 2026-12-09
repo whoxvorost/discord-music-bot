@@ -38,17 +38,26 @@ sudo systemctl enable --now discord-music-bot
 journalctl -u discord-music-bot -f   # логи
 ```
 
-## Оновлення
+## 5. Автооновлення yt-dlp (щоночі о 03:00 UTC)
+```bash
+(crontab -l 2>/dev/null; echo "0 3 * * * sh $HOME/discord-music-bot/update.sh >> $HOME/update.log 2>&1") | crontab -
+```
+Бот перезапускається тільки коли вийшла нова версія yt-dlp. Історія: `cat ~/update.log`.
+
+## Оновлення коду
 ```bash
 cd ~/discord-music-bot && git pull
-.venv/bin/pip install -U -r requirements.txt   # yt-dlp треба оновлювати регулярно
+.venv/bin/pip install -U -r requirements.txt
 sudo systemctl restart discord-music-bot
 ```
 
-## Якщо YouTube пише "Sign in to confirm you're not a bot"
-YouTube часто блокує IP дата-центрів. Експортуй cookies з браузера (розширення "Get cookies.txt LOCALLY",
-краще з окремого, не основного Google-акаунта), закинь файл як `cookies.txt` у папку бота і перезапусти:
-```bash
-scp cookies.txt ubuntu@<IP_сервера>:~/discord-music-bot/
-sudo systemctl restart discord-music-bot
+## Бот пише "🍪 ... треба оновити cookies.txt"
+YouTube блокує IP дата-центрів, тому боту потрібні cookies YouTube-акаунта (бери окремий, не основний Google-акаунт).
+1. Chrome → розширення "Get cookies.txt LOCALLY" (дозволь його в анонімному режимі).
+2. Анонімне вікно → увійди в YouTube → у тій самій вкладці відкрий `youtube.com/robots.txt` → розширення → Export.
+3. Одразу закрий анонімне вікно (не виходячи з акаунта), щоб cookies не перезаписались.
+4. З Windows:
+```powershell
+scp -i $env:USERPROFILE\.ssh\<ключ>.key $env:USERPROFILE\Downloads\www.youtube.com_cookies.txt ubuntu@<IP_сервера>:~/discord-music-bot/cookies.txt
 ```
+5. На сервері: `chmod 600 ~/discord-music-bot/cookies.txt && sudo systemctl restart discord-music-bot`
