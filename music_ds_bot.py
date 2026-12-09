@@ -120,11 +120,11 @@ async def play_next(interaction):
     voice.play(source, after=after_play)
 
 
-@tree.command(name="play", description="🎶 Відтворити трек або плейлист")
+@tree.command(name="play", description="♫ Відтворити трек або плейлист")
 async def play(interaction: discord.Interaction, url: str):
     if not interaction.user.voice:
         await interaction.response.send_message(
-            "🎤 Ти повинен бути в голосовому каналі.", ephemeral=True
+            "✕ Ти повинен бути в голосовому каналі.", ephemeral=True
         )
         return
 
@@ -133,7 +133,7 @@ async def play(interaction: discord.Interaction, url: str):
 
     if owner_id is not None and owner_id != interaction.user.id:
         await interaction.response.send_message(
-            "⛔ Зараз музикою керує інший користувач. Зачекай, поки він зупинить бота.",
+            "✕ Зараз музикою керує інший користувач. Зачекай, поки він зупинить бота.",
             ephemeral=True,
         )
         return
@@ -154,29 +154,29 @@ async def play(interaction: discord.Interaction, url: str):
     if not tracks:
         if any("Sign in to confirm" in e for e in errors):
             await interaction.followup.send(
-                "🍪 YouTube не пускає сервер — треба оновити cookies.txt (див. DEPLOY.md)."
+                "✕ YouTube не пускає бота — напиши адміну."
             )
         else:
-            await interaction.followup.send("❌ Не вдалося знайти доступні треки.")
+            await interaction.followup.send("✕ Не вдалося знайти доступні треки.")
         return
 
     queues.setdefault(guild_id, [])
     queues[guild_id].extend(tracks)
 
-    await interaction.followup.send(f"🎶 Додано в чергу: **{len(tracks)}** трек(ів).")
+    await interaction.followup.send(f"♫ Додано в чергу: **{len(tracks)}** трек(ів).")
 
     voice = interaction.guild.voice_client
     if not voice.is_playing():
         await play_next(interaction)
 
 
-@tree.command(name="skip", description="⏭️ Пропустити поточний трек")
+@tree.command(name="skip", description="» Пропустити поточний трек")
 async def skip(interaction: discord.Interaction):
     guild_id = interaction.guild.id
 
     if music_owners.get(guild_id) != interaction.user.id:
         await interaction.response.send_message(
-            "🚫 Ти не керуєш поточною музикою.", ephemeral=True
+            "✕ Ти не керуєш поточною музикою.", ephemeral=True
         )
         return
 
@@ -184,18 +184,18 @@ async def skip(interaction: discord.Interaction):
 
     if voice and voice.is_playing():
         voice.stop()
-        await interaction.response.send_message("⏭️ Трек пропущено.")
+        await interaction.response.send_message("» Трек пропущено.")
     else:
-        await interaction.response.send_message("🔇 Зараз нічого не відтворюється.")
+        await interaction.response.send_message("○ Зараз нічого не відтворюється.")
 
 
-@tree.command(name="stop", description="🛑 Зупинити музику та вийти")
+@tree.command(name="stop", description="■ Зупинити музику та вийти")
 async def stop(interaction: discord.Interaction):
     guild_id = interaction.guild.id
 
     if music_owners.get(guild_id) != interaction.user.id:
         await interaction.response.send_message(
-            "🔒 Лише той, хто запустив музику, може її зупинити.", ephemeral=True
+            "✕ Лише той, хто запустив музику, може її зупинити.", ephemeral=True
         )
         return
 
@@ -207,12 +207,33 @@ async def stop(interaction: discord.Interaction):
     if voice:
         await voice.disconnect()
         await interaction.response.send_message(
-            "🛑 Музику зупинено, бот покинув голосовий канал."
+            "■ Музику зупинено, бот покинув голосовий канал."
         )
     else:
         await interaction.response.send_message(
-            "❌ Я не знаходжусь у голосовому каналі."
+            "✕ Я не знаходжусь у голосовому каналі."
         )
+
+
+@tree.command(name="transfer", description="⇄ Передати керування музикою")
+async def transfer(interaction: discord.Interaction, user: discord.Member):
+    guild_id = interaction.guild.id
+
+    if music_owners.get(guild_id) != interaction.user.id:
+        await interaction.response.send_message(
+            "✕ Передати керування може лише той, хто зараз керує музикою.",
+            ephemeral=True,
+        )
+        return
+
+    if user.bot:
+        await interaction.response.send_message(
+            "✕ Бот не може керувати музикою.", ephemeral=True
+        )
+        return
+
+    music_owners[guild_id] = user.id
+    await interaction.response.send_message(f"⇄ Тепер музикою керує {user.mention}.")
 
 
 ALONE_TIMEOUT = 600  # секунд, поки бот сам у каналі, до виходу
